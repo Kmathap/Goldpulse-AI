@@ -50,3 +50,43 @@ def test_judge_states():
     assert judge(mk(20, 0.05, 1.1))["state"] == "WEAK"
     assert judge(mk(20, -0.2, 0.7))["state"] == "FAILED"
     assert stats([])["trades"] == 0
+
+
+# ---------------------------------------------------------------- strategy D (H1 trend filter)
+def test_trend_filter_blocks_trades_against_the_h1_trend():
+    from backend.analysis import trend_engine as te
+    from test_trend_engine import all_tfs
+    tfs = all_tfs(-1)                                   # bearish everywhere
+    v = te.combine(tfs)
+    h1 = dict(tfs["H1"])
+    assert h1.get("ema20_slope") is not None
+    base = te.trade_plan(v, h1, h1["close"], "LIVE", 0, 0, params={"trend_filter": True})
+    # price ABOVE a rising EMA 20 – a sell must be refused even though D1/H4 are bearish
+    h1_up = {**h1, "ema20": h1["close"] - 5, "ema20_slope": 3.0}
+    plan = te.trade_plan(v, h1_up, h1["close"], "LIVE", 0, 0, params={"trend_filter": True})
+    assert plan["action"] == "NO TRADE" and plan["reason"].startswith("Against H1 trend")
+    # without the filter the same situation is still allowed through to the other rules
+    plain = te.trade_plan(v, h1_up, h1["close"], "LIVE", 0, 0)
+    assert not plain["reason"].startswith("Against H1 trend")
+    # price BELOW a falling EMA 20 – the filter lets the sell through
+    h1_dn = {**h1, "ema20": h1["close"] + 5, "ema20_slope": -3.0}
+    ok = te.trade_plan(v, h1_dn, h1["close"], "LIVE", 0, 0, params={"trend_filter": True})
+    assert not ok["reason"].startswith("Against H1 trend")
+    assert base is not None
+
+
+def test_strategy_d_in_lab_and_skip_category():
+    from backend.strategy_lab import VARIANTS, get_variant, skip_category, simulate, build_snapshots
+    from test_backtest import synthetic
+    assert {"D", "DB"} <= {v.key for v in VARIANTS}
+    assert skip_category("Against H1 trend: a sell needs ...") == "Against H1 trend"
+    h1, d1 = synthetic()
+    snaps = build_snapshots(h1, d1)
+    a = simulate(h1, snaps, get_variant("A"))
+    d = simulate(h1, snaps, get_variant("D"))
+    assert len(d) <= len(a) + 1          # the filter only removes setups (timing can shift one)
+    for t in d:                          # every D entry respects the filter at its signal candle
+        s = snaps[t["signal_i"]]
+        side = "BEARISH" if t["side"] == "SELL" else "BULLISH"
+        from backend.analysis import trend_engine as te
+        assert te.h1_trend_confirms(side, s["h1"], s["close"])[0]

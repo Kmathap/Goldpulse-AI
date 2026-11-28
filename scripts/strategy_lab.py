@@ -1,4 +1,4 @@
-"""Compare 8 versions of the GoldPulse trade rules fairly (walk-forward).
+"""Compare 10 versions of the GoldPulse trade rules fairly (walk-forward).
 
 Run from the project folder:
     python scripts\\strategy_lab.py
@@ -38,7 +38,7 @@ def fmt(s: dict) -> str:
 
 
 def main() -> int:
-    print("GoldPulse AI – strategy lab (walk-forward test of 8 rule versions)\n")
+    print("GoldPulse AI – strategy lab (walk-forward test of 10 rule versions)\n")
     provider = build_provider(load_settings())
     try:
         h1 = provider.get_history("H1").df.iloc[:-1]

@@ -5,7 +5,7 @@ import pandas as pd
 from backend.analysis import trend_engine as te
 from backend.data.base import CandleSet
 from backend.journal import Journal
-from backend.strategy_lab import build_snapshots, get_variant, live_params, simulate
+from backend.strategy_lab import ACTIVE_KEY, build_snapshots, get_variant, live_params, simulate
 from test_backtest import synthetic
 
 
@@ -29,14 +29,14 @@ def test_journal_matches_lab_and_persists(tmp_path):
     # same trades as the lab's simulate() restricted to signals after the start
     snaps = build_snapshots(h1, d1)
     snaps = [s if (s is not None and h1.index[i] + pd.Timedelta(hours=1) > pd.Timestamp(start)) else None for i, s in enumerate(snaps)]
-    lab = simulate(h1, snaps, get_variant("A"))
+    lab = simulate(h1, snaps, get_variant(ACTIVE_KEY))
     assert [t["r"] for t in sorted(st["trades"], key=lambda t: t["signal_time"])] == [t["r"] for t in lab]
     assert st["stats"]["trades"] == len(lab)
 
     # a fresh Journal reloads everything from disk (no recomputation needed)
     j2 = Journal(Provider(h1, d1), tmp_path, clock=lambda: end)
     assert j2.status()["stats"] == st["stats"]
-    assert json.loads((tmp_path / "meta.json").read_text())["variant"] == "A"
+    assert json.loads((tmp_path / "meta.json").read_text())["variant"] == ACTIVE_KEY
 
 
 def test_journal_only_records_after_start(tmp_path):
@@ -47,11 +47,12 @@ def test_journal_only_records_after_start(tmp_path):
     assert st["stats"]["trades"] == 0 and st["current"]["state"] == "WAITING"
 
 
-def test_live_plan_uses_strategy_a_wording():
+def test_live_plan_uses_active_strategy_wording():
     from test_trend_engine import all_tfs
     tfs = all_tfs(-1)
-    plan = te.trade_plan(te.combine(tfs), tfs["H1"], tfs["H1"]["close"], "LIVE", 0, 0, params=live_params())
-    assert plan["action"] == "SELL" and "strategy A" in plan["headline"]
+    h1 = {**tfs["H1"], "ema20": tfs["H1"]["close"] + 5, "ema20_slope": -3.0}   # H1 falling below EMA 20
+    plan = te.trade_plan(te.combine(tfs), h1, h1["close"], "LIVE", 0, 0, params=live_params())
+    assert plan["action"] == "SELL" and "strategy D" in plan["headline"]
     assert any("H1 candle CLOSES below its open" in x for x in plan["enter_when"])
 
 

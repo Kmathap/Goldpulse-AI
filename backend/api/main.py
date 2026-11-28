@@ -53,6 +53,9 @@ def create_app(service: MarketService | None = None, settings: Settings | None =
 
             # one journal per data source, so free-feed and Twelve Data results never mix
             folder = "journal" if settings.resolved_provider == "xaus" else f"journal_{settings.resolved_provider}"
+            from backend.strategy_lab import ACTIVE_KEY
+            if ACTIVE_KEY != "A":
+                folder += f"_{ACTIVE_KEY}"           # a new strategy starts its own record – never mixed with the old one
             start_at = None
             if settings.journal_start:
                 from datetime import datetime, timezone
@@ -140,7 +143,7 @@ def create_app(service: MarketService | None = None, settings: Settings | None =
 
     @app.get("/api/decisions")
     def decisions(limit: int = Query(120, ge=1, le=2000)):
-        """GoldPulse Brain decision log: every H1 decision of strategy A with its reason."""
+        """GoldPulse Brain decision log: every H1 decision of the active strategy with its reason."""
         if service.journal is None:
             return JSONResponse({"status": STATUS_UNAVAILABLE, "status_reason": "Signal journal is not running."}, status_code=503)
         return service.journal.decisions(limit)
