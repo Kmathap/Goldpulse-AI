@@ -123,6 +123,15 @@ ul.ev{margin:4px 0 10px;padding-left:18px;font-size:13px} ul.ev li{margin:2px 0}
 .lvls{width:100%;border-collapse:collapse;font-size:13.5px;min-width:0;margin-top:8px}
 .lvls td,.lvls th{padding:6px 8px;border-bottom:1px solid #1a2027;text-align:right}
 .lvls td:first-child,.lvls th:first-child{text-align:left;color:var(--muted)}
+.dlog{display:grid;gap:6px;max-height:460px;overflow-y:auto}
+.drow{display:grid;grid-template-columns:auto auto 1fr;gap:8px;align-items:baseline;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);font-size:13px}
+.drow time{font-family:var(--mono);font-size:12px;color:var(--muted);white-space:nowrap}
+.dk{font-size:10.5px;font-weight:700;letter-spacing:.06em;padding:1px 6px;border-radius:4px;border:1px solid var(--line);color:var(--muted)}
+.dk.SETUP,.dk.ZONE{color:var(--gold);border-color:var(--gold-dim)} .dk.ENTER{color:#111;background:var(--gold);border-color:var(--gold)}
+.dk.EXIT{color:var(--blue);border-color:#24406a} .dk.CANCEL{color:var(--warn);border-color:#5a4220}
+.sbar{display:grid;grid-template-columns:150px 1fr 54px;gap:8px;align-items:center;font-size:12px;margin:4px 0}
+.sbar div{height:8px;background:var(--panel2);border-radius:4px;overflow:hidden} .sbar i{display:block;height:100%;background:var(--gold-dim)}
+@media (max-width:600px){.drow{grid-template-columns:auto 1fr}.drow span:last-child{grid-column:1/-1}.sbar{grid-template-columns:110px 1fr 48px}}
 .tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:5px;letter-spacing:.05em}
 .light{border-radius:14px;padding:16px 18px;margin:12px 0;display:grid;gap:6px;border:2px solid var(--line);background:var(--panel)}
 .light .big{font-size:30px;font-weight:900;letter-spacing:.04em;line-height:1.1}
@@ -366,6 +375,22 @@ body::after{content:"";position:fixed;inset:auto 0 0 0;height:40vh;z-index:-1;po
       <div class="tablewrap">
         <table class="lvls" style="min-width:520px"><thead><tr><th>Signal (IST)</th><th>Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>Result</th><th>R</th></tr></thead>
           <tbody id="jTrades"><tr><td colspan="7" class="muted">No completed trades yet.</td></tr></tbody></table>
+      </div>
+    </div>
+  </section>
+  <section class="panel" aria-label="Decision log">
+    <h2><span>Decision log · every H1 close gets a reason</span><span class="muted" id="dMeta" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+    <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:14px" class="jgrid">
+      <div>
+        <div class="sub" style="margin-top:0">Why no trade? (share of skipped H1 closes)</div>
+        <div id="dSkips" class="muted" style="font-size:13px">–</div>
+        <div class="muted" style="font-size:12px;margin-top:10px">Read this each morning: the filter that blocks most often is the first one to review – only with backtest evidence, never by feel.</div>
+      </div>
+      <div>
+        <div class="modes" id="dFilter" role="group" aria-label="Decision filter">
+          <button data-f="all" class="on">All</button><button data-f="action">Setups &amp; trades</button><button data-f="SKIP">Skips</button>
+        </div>
+        <div class="dlog" id="dRows"><div class="muted">Waiting for the first H1 decision…</div></div>
       </div>
     </div>
   </section>
@@ -1071,10 +1096,36 @@ async function loadJournal() {
       <td class="num">${fmt(t.entry)}</td><td class="num">${fmt(t.stop)}</td><td class="num">${fmt(t.target)}</td>
       <td>${t.result}</td><td class="num ${cls(t.r)}">${signed(t.r, 2)}</td></tr>`).join("")
       : `<tr><td colspan="7" class="muted">No completed trades yet – the journal records only setups after it started.</td></tr>`;
+    if (j.decisions) showDecisions(j.decisions);
   } catch (e) {
     $("jState").textContent = "Journal unavailable – " + e.message;
   }
 }
+
+// ---------------------------------------------------------------- decision log (GoldPulse Brain step 1)
+let decData = null, decFilter = "all";
+function renderDecisions() {
+  if (!decData) return;
+  const rows = decData.rows.filter(d => decFilter === "all" || (decFilter === "SKIP" ? d.kind === "SKIP" : d.kind !== "SKIP"));
+  $("dRows").innerHTML = rows.length ? rows.map(d => `<div class="drow"><time>${esc((d.time_ist || "").replace(/ \d{4},/, "").replace(" IST", ""))}</time>
+      <span class="dk ${d.kind}">${d.kind}${d.side ? " " + d.side : ""}</span>
+      <span>${d.kind === "SKIP" ? `<b class="muted">${esc(d.category)}:</b> ` : ""}${esc(d.reason)}</span></div>`).join("")
+    : `<div class="muted">No decisions of this type yet.</div>`;
+}
+function showDecisions(d) {
+  decData = d;
+  const k = d.by_kind || {};
+  $("dMeta").textContent = `${d.total} decisions · ${k.SETUP || 0} setups · ${k.ENTER || 0} entries · ${k.SKIP || 0} skips`;
+  $("dSkips").innerHTML = d.skip_reasons.length ? d.skip_reasons.map(s => `<div class="sbar"><span>${esc(s.category)}</span>
+      <div><i style="width:${s.pct}%"></i></div><span class="num">${s.pct}%</span></div>`).join("") : "No skipped candles yet.";
+  renderDecisions();
+}
+$("dFilter").onclick = ev => {
+  const f = ev.target.dataset.f; if (!f) return;
+  decFilter = f;
+  [...$("dFilter").children].forEach(b => b.classList.toggle("on", b.dataset.f === f));
+  renderDecisions();
+};
 
 // ---------------------------------------------------------------- start + refresh
 // ---------------------------------------------------------------- 3D tilt (desktop mouse only)

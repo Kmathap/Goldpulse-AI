@@ -7,6 +7,9 @@
   directly comparable with the backtest.
 * Only setups AFTER the journal's start time are recorded – nothing is back-filled.
 * Saved in the journal/ folder: meta.json, snapshots.jsonl, trades.json.
+* Decision log (GoldPulse Brain step 1): every H1 close gets a logged decision with a
+  reason – SKIP, SETUP, ZONE, ENTER, CANCEL or EXIT. It comes from the same replay, so
+  it needs no extra file and is rebuilt exactly when the free Render server wakes up.
 
 Outcomes are measured on the same chart series the dashboard uses (free feed:
 delayed, possibly futures-based). No orders are ever placed.
@@ -25,6 +28,8 @@ import pandas as pd
 from backend.backtest import ORDER_VALID_BARS, WARMUP_H1
 from backend.data.base import DataUnavailableError
 from backend.strategy_lab import ACTIVE_KEY, get_variant, simulate, snapshot_at, stats
+
+DECISIONS_SHOWN = 120        # newest decisions returned by the API
 from backend.timeutils import iso, ist_label
 
 
@@ -45,6 +50,7 @@ class Journal:
         self._snaps: dict[str, dict] = {}
         self._trades: dict[str, dict] = {}
         self._status: dict[str, Any] = {"state": "STARTING"}
+        self._decisions: list[dict] = []
         self.last_error: str | None = None
         self._load(start_at)
 
@@ -104,7 +110,9 @@ class Journal:
                     f.write("\n".join(new_lines) + "\n")
 
             state: dict = {}
-            done = simulate(h1, snaps, self._variant, state_out=state)
+            log: list[dict] = []
+            done = simulate(h1, snaps, self._variant, state_out=state, log_out=log)
+            self._decisions = [self._decision_row(d) for d in log]
             changed = False
             for t in done:
                 k = _ts(t["signal_time"]).isoformat()
@@ -141,6 +149,28 @@ class Journal:
                     "last_candle_ist": ist_label((last + pd.Timedelta(hours=1)).to_pydatetime()) if last is not None else None}
         return {"state": "WAITING", "last_candle_ist": ist_label((last + pd.Timedelta(hours=1)).to_pydatetime()) if last is not None else None}
 
+    @staticmethod
+    def _decision_row(d: dict) -> dict:
+        closed = _ts(d["time"]) + pd.Timedelta(hours=1)          # the decision is taken when the H1 candle closes
+        row = {k: v for k, v in d.items() if k != "time"}
+        row["time_utc"] = closed.isoformat()
+        row["time_ist"] = ist_label(closed.to_pydatetime())
+        return row
+
+    def decisions(self, limit: int = DECISIONS_SHOWN) -> dict:
+        """Newest decisions first, plus how often each filter blocked a setup."""
+        rows = self._decisions
+        skips = [d for d in rows if d["kind"] == "SKIP"]
+        counts: dict[str, int] = {}
+        for d in skips:
+            counts[d["category"]] = counts.get(d["category"], 0) + 1
+        summary = [{"category": k, "count": n, "pct": round(100 * n / len(skips), 1)}
+                   for k, n in sorted(counts.items(), key=lambda kv: -kv[1])]
+        kinds: dict[str, int] = {}
+        for d in rows:
+            kinds[d["kind"]] = kinds.get(d["kind"], 0) + 1
+        return {"total": len(rows), "by_kind": kinds, "skip_reasons": summary, "rows": rows[-limit:][::-1]}
+
     # ------------------------------------------------------------------ read
     def status(self) -> dict:
         rows = sorted(self._trades.values(), key=lambda t: t["signal_time"])
@@ -153,6 +183,7 @@ class Journal:
             "current": self._status,
             "stats": st,
             "trades": rows[-50:][::-1],
+            "decisions": self.decisions(),
             "error": self.last_error,
             "goal": "Collect 20–30 completed live trades before judging. No real money until then.",
             "note": "Outcomes measured on the free chart series (about 11 min delayed). The journal never places orders.",

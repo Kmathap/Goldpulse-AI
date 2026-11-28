@@ -90,20 +90,54 @@ def build_snapshots(h1: pd.DataFrame, d1: pd.DataFrame, progress=None) -> list[d
     return snaps
 
 
+# ------------------------------------------------------------------ decision log
+SKIP_CATEGORIES = [            # (words in the trade-plan reason, short label) – first match wins
+    ("Market data is", "Data not live"),
+    ("Evidence agreement", "Low confidence"),
+    ("RSI", "RSI stretched"),
+    ("ADX", "Trend too weak"),
+    ("valid stop", "Stop too wide"),
+    ("reward-to-risk", "Poor reward-to-risk"),
+    ("Not enough H1 data", "Not enough data"),
+]
+
+
+def skip_category(reason: str) -> str:
+    """Short label for a NO TRADE reason, so the log can count which filter blocks most."""
+    for words, label in SKIP_CATEGORIES:
+        if words in reason:
+            return label
+    return "No clear direction"     # neutral verdict: timeframes / indicators disagree
+
+
 # ------------------------------------------------------------------ simulation
 def simulate(h1: pd.DataFrame, snaps: list[dict | None], v: Variant, cost: float = COST_PER_OZ,
-             state_out: dict | None = None) -> list[dict]:
+             state_out: dict | None = None, log_out: list | None = None) -> list[dict]:
+    """Replay the trade rules over closed H1 candles.
+
+    log_out (optional) receives one decision per event, each with a plain-words reason:
+    SKIP (no setup at this H1 close), SETUP, ZONE (price reached the zone), ENTER,
+    CANCEL and EXIT. Passing it never changes the trades.
+    """
     trades: list[dict] = []
     pending: dict | None = None
     open_t: dict | None = None
     hi, lo, op, cl = (h1[c].to_numpy(float) for c in ("high", "low", "open", "close"))
 
+    def log(i, kind, reason, side=None, **extra):
+        if log_out is not None:
+            log_out.append({"time": h1.index[i], "kind": kind, "side": side, "reason": reason, **extra})
+
     def close_trade(o, i, px, result):
         risk = abs(o["entry"] - o["stop"])
         pnl = (px - o["entry"]) * (1 if o["side"] == "BUY" else -1) - cost
+        r = round(pnl / risk, 3)
         trades.append({"variant": v.key, "side": o["side"], "signal_i": o["signal_i"], "signal_time": h1.index[o["signal_i"]],
                        "exit_time": h1.index[i], "entry": round(o["entry"], 2), "stop": round(o["stop"], 2),
-                       "target": round(o["target"], 2), "result": result, "r": round(pnl / risk, 3)})
+                       "target": round(o["target"], 2), "result": result, "r": r})
+        why = {"WIN": f"target {o['target']:.2f} hit", "LOSS": f"stop-loss {o['stop']:.2f} hit",
+               "TIMEOUT": f"closed at {px:.2f} after {MAX_HOLD_BARS} H1 candles"}[result]
+        log(i, "EXIT", f"{result} {r:+.2f}R – {why}.", o["side"], result=result, r=r)
 
     for i in range(WARMUP_H1, len(h1)):
         # 1) manage open trade
@@ -127,6 +161,7 @@ def simulate(h1: pd.DataFrame, snaps: list[dict | None], v: Variant, cost: float
             if v.entry == "limit":
                 if (hi[i] >= p["entry"]) if sell else (lo[i] <= p["entry"]):
                     o = {**p, "fill_i": i}
+                    log(i, "ENTER", f"Limit order filled at {p['entry']:.2f}; stop {p['stop']:.2f}, target {p['target']:.2f}.", p["side"])
                     if (hi[i] >= p["stop"]) if sell else (lo[i] <= p["stop"]):
                         close_trade(o, i, p["stop"], "LOSS")
                     else:
@@ -136,8 +171,11 @@ def simulate(h1: pd.DataFrame, snaps: list[dict | None], v: Variant, cost: float
             else:  # confirm
                 if (hi[i] >= p["stop"]) if sell else (lo[i] <= p["stop"]):
                     pending = None          # structure broke before confirmation – no trade
+                    log(i, "CANCEL", f"Price reached the stop level {p['stop']:.2f} before any confirmation – structure broke, no trade.", p["side"])
                 elif not p["touched"]:
                     p["touched"] = (hi[i] >= p["zone"][0]) if sell else (lo[i] <= p["zone"][1])
+                    if p["touched"]:
+                        log(i, "ZONE", f"Price reached the zone {p['zone'][0]:.2f}–{p['zone'][1]:.2f}; waiting for an H1 confirmation close.", p["side"])
                 if pending is not None and p["touched"]:
                     rejected = (cl[i] < op[i] and cl[i] <= p["zone"][1]) if sell else (cl[i] > op[i] and cl[i] >= p["zone"][0])
                     if rejected:
@@ -146,9 +184,15 @@ def simulate(h1: pd.DataFrame, snaps: list[dict | None], v: Variant, cost: float
                         if 0 < risk <= p["max_risk"]:
                             target = entry - p["target_r"] * risk if sell else entry + p["target_r"] * risk
                             open_t = {**p, "entry": entry, "target": target, "fill_i": i}
+                            log(i, "ENTER", f"H1 confirmation close at {entry:.2f}; stop {p['stop']:.2f}, target {target:.2f} "
+                                f"({p['target_r']}R).", p["side"])
+                        else:
+                            log(i, "CANCEL", f"Confirmation close at {entry:.2f} would need a ${risk:.2f} stop – outside the "
+                                f"allowed risk (max ${p['max_risk']:.2f}), no trade.", p["side"])
                         pending = None
                         continue
             if pending is not None and i - p["signal_i"] >= ORDER_VALID_BARS:
+                log(i, "CANCEL", f"Setup expired after {ORDER_VALID_BARS} H1 candles without an entry.", p["side"])
                 pending = None
             elif pending is not None:
                 continue
@@ -159,12 +203,15 @@ def simulate(h1: pd.DataFrame, snaps: list[dict | None], v: Variant, cost: float
             continue
         plan = te.trade_plan(s["verdict"], s["h1"], s["close"], "LIVE", basis=0.0, chart_delay_min=0, params=v.params)
         if plan["action"] == "NO TRADE":
+            log(i, "SKIP", plan["reason"], category=skip_category(plan["reason"]))
             continue
         st = plan["setup"]
         P = {**te.DEFAULT_PARAMS, **v.params}
         pending = {"side": plan["action"], "signal_i": i, "entry": st["entry_mid"], "stop": st["stop_loss"],
                    "target": st["take_profit_2"], "zone": st["entry_zone"], "touched": False,
                    "target_r": P["target_r"], "max_risk": P["max_risk_atr"] * s["h1"]["atr"]}
+        log(i, "SETUP", f"{plan['action']} setup – zone {st['entry_zone'][0]:.2f}–{st['entry_zone'][1]:.2f}, "
+            f"stop {st['stop_loss']:.2f}. {plan['reason']}", plan["action"])
     if state_out is not None:
         state_out["pending"] = pending
         state_out["open"] = open_t
