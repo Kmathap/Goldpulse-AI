@@ -348,7 +348,7 @@ body::after{content:"";position:fixed;inset:auto 0 0 0;height:40vh;z-index:-1;po
       <div class="btitle">
         <div class="bdot run" id="bDot" aria-hidden="true">G</div>
         <div><h2>GoldPulse <b>Brain</b></h2>
-          <div class="bsub"><span id="bRun">● running</span> · <span id="bClock">–</span> IST · <span id="bStrat">strategy A</span></div>
+          <div class="bsub"><span id="bRun">● running</span> · <span id="bClock">–</span> IST · <span id="bStrat">strategy D</span></div>
           <div class="bsub">six agents · every decision gets a reason · alerts only, you place the trade</div></div>
       </div>
       <div class="bstats">
@@ -372,7 +372,7 @@ body::after{content:"";position:fixed;inset:auto 0 0 0;height:40vh;z-index:-1;po
           <label>Risk % <input id="szRisk" type="number" min="0.1" max="5" step="0.1" inputmode="decimal" value="1" style="width:56px"></label></div>
         <div class="ax" id="agSizeX">–</div></div>
       <div class="agent" id="agAlert"><div class="ah"><span class="an">🔔 ALERT</span><span class="ab">FLAT</span></div>
-        <div class="ad">Tracks the setup strategy A is following</div><div class="ar up">alerts only – you place the trade</div><div class="ax" id="agAlertX">–</div></div>
+        <div class="ad">Tracks the setup the strategy is following</div><div class="ar up">alerts only – you place the trade</div><div class="ax" id="agAlertX">–</div></div>
       <div class="agent" id="agLog"><div class="ah"><span class="an">📝 LOGGER</span><span class="ab">WRITE</span></div>
         <div class="ad">Writes every H1 decision</div><div class="ar" style="color:var(--warn)">no decision without a reason</div><div class="ax" id="agLogX">–</div></div>
       <div class="agent" id="agYou"><div class="ah"><span class="an">🧑 YOU</span><span class="ab">READING</span></div>
@@ -428,7 +428,7 @@ body::after{content:"";position:fixed;inset:auto 0 0 0;height:40vh;z-index:-1;po
   </section>
 
   <section class="panel" aria-label="Signal journal">
-    <h2><span>Signal journal · live record of strategy A</span><span class="muted" id="jMeta" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+    <h2><span>Signal journal · live record of the active strategy</span><span class="muted" id="jMeta" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
     <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:14px" class="jgrid">
       <div>
         <div id="jState" style="font-size:15px;font-weight:700">–</div>
@@ -680,7 +680,7 @@ async function loadChart(fit = false) {
 }
 
 // ---------------------------------------------------------------- BUY / SELL arrows on the GoldPulse chart
-// Arrows come from the decision log (strategy A's real decisions), so the chart shows exactly
+// Arrows come from the decision log (the active strategy's real decisions), so the chart shows exactly
 // what the journal recorded – no repainting. A decision is made when an H1 candle closes;
 // the arrow sits on the chart candle that contains that moment.
 let barTimes = [];
@@ -861,7 +861,7 @@ async function loadAnalysis() {
     const j = a.journal, gap = p.setup ? p.setup.spot_equivalent.basis_used : null;
     const spot = x => (x === null || x === undefined || gap === null || gap === undefined) ? "–" : fmt(x - gap);
     if (j && (j.state === "PENDING" || j.state === "OPEN")) {
-      // The journal holds the setup strategy A is really tracking: levels fixed at the signal candle,
+      // The journal holds the setup the strategy is really tracking: levels fixed at the signal candle,
       // exactly as in the backtest. Show those instead of levels recalculated from the latest price.
       const row = (k, c, q) => `<tr><td>${k}</td><td class="num">${c}</td><td class="num">${q}</td></tr>`;
       const sell = j.side === "SELL";
@@ -872,7 +872,7 @@ async function loadAnalysis() {
           + row(`<span class="down">Stop-loss</span>`, fmt(j.stop), spot(j.stop))
           + row(`<span class="up">Target</span>`, "2R from your entry", "");
       $("pAction").textContent = j.side; $("pAction").className = "act " + j.side;
-      $("pHeadline").textContent = `${j.side} SETUP ${j.state === "OPEN" ? "OPEN" : "ACTIVE"} – signal from the H1 candle that closed ${shortIst(j.signal_ist || j.opened_ist)} IST (strategy A)`;
+      $("pHeadline").textContent = `${j.side} SETUP ${j.state === "OPEN" ? "OPEN" : "ACTIVE"} – signal from the H1 candle that closed ${shortIst(j.signal_ist || j.opened_ist)} IST (${analysisData && analysisData.plan && /strategy D/.test(analysisData.plan.headline || "") ? "strategy D" : "journal"})`;
       // where is price NOW relative to the fixed setup?
       const now = lastSpot === null ? null : lastSpot + (gap || 0);
       let nowLine = "";
@@ -1310,7 +1310,7 @@ function renderBrain() {
     const s = jr.stats, wins = s.win_rate === null ? 0 : Math.round(s.trades * s.win_rate / 100);
     $("bR").innerHTML = `<span class="${cls(s.total_r)}">${signed(s.total_r, 2)}</span>`;
     $("bN").textContent = s.trades; $("bW").textContent = wins; $("bL").textContent = s.trades - wins;
-    $("bStrat").textContent = jr.strategy || "strategy A";
+    $("bStrat").textContent = jr.strategy || "strategy D";
     const ok = !jr.error; $("bRun").textContent = ok ? "● running" : "● check error"; $("bRun").className = ok ? "up" : "down";
     $("bDot").classList.toggle("run", ok);
   }

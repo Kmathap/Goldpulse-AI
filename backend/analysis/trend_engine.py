@@ -33,7 +33,9 @@ DEFAULT_PARAMS = {
     "min_confidence": MIN_CONFIDENCE_FOR_SETUP,
     "min_adx": 18,
     "entry_mode": "limit",      # "limit" (zone midpoint) or "confirm" (H1 close in trade direction)
+    "trend_filter": False,      # strategy D: H1 close on the trade side of EMA 20 AND EMA 20 sloping that way
 }
+EMA_SLOPE_BARS = 5              # EMA 20 slope = change over the last 5 closed candles
 LEVEL_LOOKBACK = 200       # candles used to find support/resistance
 
 
@@ -99,6 +101,8 @@ def evaluate_timeframe(tf: str, data: pd.DataFrame) -> dict:
         "plus_di": _r(last["plus_di"], 1),
         "minus_di": _r(last["minus_di"], 1),
         "ema20": _r(last["ema20"]),
+        "ema20_slope": _r(float(data["ema20"].iloc[-1] - data["ema20"].iloc[-1 - EMA_SLOPE_BARS]))
+        if len(data) > EMA_SLOPE_BARS and not pd.isna(data["ema20"].iloc[-1 - EMA_SLOPE_BARS]) else None,
         "ema50": _r(last["ema50"]),
         "ema200": _r(last["ema200"]),
         "above_emas": above,
@@ -230,6 +234,24 @@ def invalidation_and_scenarios(verdict: dict, h1: dict, h4: dict | None) -> dict
 
 
 # --------------------------------------------------------------------------- trade plan
+
+def h1_trend_confirms(direction: str, h1: dict, price: float) -> tuple[bool, str]:
+    """Strategy D filter: the H1 chart itself must already move the trade's way.
+
+    SELL needs the H1 close BELOW EMA 20 and EMA 20 sloping DOWN; BUY the opposite.
+    Stops the engine from selling a fresh H1 rally just because D1/H4 are still bearish.
+    """
+    ema20, slope = h1.get("ema20"), h1.get("ema20_slope")
+    if ema20 is None or slope is None:
+        return False, "Against H1 trend: EMA 20 slope not available yet."
+    if direction == "BEARISH" and not (price < ema20 and slope < 0):
+        return False, (f"Against H1 trend: a sell needs the H1 close below EMA 20 ({ema20:.2f}) with EMA 20 falling "
+                       f"(slope {slope:+.2f}). Price {price:.2f} – the H1 chart is not falling yet.")
+    if direction == "BULLISH" and not (price > ema20 and slope > 0):
+        return False, (f"Against H1 trend: a buy needs the H1 close above EMA 20 ({ema20:.2f}) with EMA 20 rising "
+                       f"(slope {slope:+.2f}). Price {price:.2f} – the H1 chart is not rising yet.")
+    return True, ""
+
 def trade_plan(verdict: dict, h1: dict, price: float, data_status: str, basis: float | None,
                chart_delay_min: float | None, params: dict | None = None) -> dict:
     """Educational setup built only from real levels. Returns action BUY / SELL / NO TRADE."""
@@ -270,6 +292,11 @@ def trade_plan(verdict: dict, h1: dict, price: float, data_status: str, basis: f
             return no_trade(f"H1 RSI {h1['rsi']} is stretched (above {hi_rsi}) – wait for a dip before buying.", wait_generic)
     if h1["adx"] is not None and h1["adx"] < P["min_adx"]:
         return no_trade(f"H1 ADX is {h1['adx']} – the trend is too weak for a trend-following entry.", wait_generic)
+
+    if P["trend_filter"]:
+        ok, why = h1_trend_confirms(verdict["direction"], h1, price)
+        if not ok:
+            return no_trade(why, wait_generic)
 
     atr, ema20 = h1["atr"], h1["ema20"]
     if not atr or ema20 is None:
@@ -335,16 +362,17 @@ def trade_plan(verdict: dict, h1: dict, price: float, data_status: str, basis: f
     def spot(x):
         return None if x is None or basis is None else round(x - basis, 2)
 
+    strat = "strategy D" if P.get("trend_filter") else "strategy A"
     if P["entry_mode"] == "confirm":
         confirm_line = (f"Then an H1 candle CLOSES {'below its open (red)' if side < 0 else 'above its open (green)'} with the close "
                         f"{'at or below ' + format(z_hi, '.2f') if side < 0 else 'at or above ' + format(z_lo, '.2f')} – enter at that close "
-                        f"(strategy A). Valid for 12 H1 candles.")
+                        f"({strat}). Valid for 12 H1 candles.")
         if z_lo <= price <= z_hi:
-            timing = "Price is in the zone – wait for an H1 candle to close in the trade direction before entering (strategy A)."
+            timing = f"Price is in the zone – wait for an H1 candle to close in the trade direction before entering ({strat})."
         elif distance_atr > 1.5:
             timing = f"Zone is {distance_atr:.1f}× ATR away – wait for price to come back to it, then for an H1 confirmation close."
         else:
-            timing = "Wait for price to reach the zone, then for an H1 candle to close in the trade direction (strategy A)."
+            timing = f"Wait for price to reach the zone, then for an H1 candle to close in the trade direction ({strat})."
     else:
         confirm_line = f"An M15 candle closes {'below' if side < 0 else 'above'} its open inside the zone (rejection in the trade direction)."
     enter_when = [
@@ -359,7 +387,7 @@ def trade_plan(verdict: dict, h1: dict, price: float, data_status: str, basis: f
     return {
         "action": action,
         "headline": f"{action} SETUP – {'pullback sell' if side < 0 else 'pullback buy'} on H1"
-                    + (" with H1 confirmation (strategy A)" if P["entry_mode"] == "confirm" else "") + " – educational",
+                    + (f" with H1 confirmation ({strat})" if P["entry_mode"] == "confirm" else "") + " – educational",
         "reason": f"{verdict['direction'].title()} verdict, confidence {verdict['confidence']}/100, trend strength {verdict['strength'].lower()}.",
         "timing": timing,
         "setup": {

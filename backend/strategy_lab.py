@@ -37,6 +37,7 @@ class Variant:
 
 WIDE = {"stop_buffer_atr": 1.0, "min_stop_atr": 1.5, "max_risk_atr": 3.5, "target_r": 1.5}
 RSI = {"rsi_filter": 35}
+TREND = {"trend_filter": True}
 
 VARIANTS: list[Variant] = [
     Variant("CUR", "Current rules"),
@@ -47,10 +48,12 @@ VARIANTS: list[Variant] = [
     Variant("AC", "A+C", "confirm", RSI),
     Variant("BC", "B+C", "limit", {**WIDE, **RSI}),
     Variant("ABC", "A+B+C", "confirm", {**WIDE, **RSI}),
+    Variant("D", "D – A + H1 trend filter", "confirm", TREND),
+    Variant("DB", "D+B (trend filter, wide stop)", "confirm", {**TREND, **WIDE}),
 ]
 
 
-ACTIVE_KEY = "A"      # strategy used by the live dashboard and the signal journal
+ACTIVE_KEY = "D"      # strategy used by the live dashboard and the signal journal (was "A" until 28 Nov 2026)
 
 
 def get_variant(key: str = ACTIVE_KEY) -> Variant:
@@ -99,6 +102,7 @@ SKIP_CATEGORIES = [            # (words in the trade-plan reason, short label) �
     ("valid stop", "Stop too wide"),
     ("reward-to-risk", "Poor reward-to-risk"),
     ("Not enough H1 data", "Not enough data"),
+    ("Against H1 trend", "Against H1 trend"),
 ]
 
 
@@ -178,6 +182,10 @@ def simulate(h1: pd.DataFrame, snaps: list[dict | None], v: Variant, cost: float
                         log(i, "ZONE", f"Price reached the zone {p['zone'][0]:.2f}–{p['zone'][1]:.2f}; waiting for an H1 confirmation close.", p["side"])
                 if pending is not None and p["touched"]:
                     rejected = (cl[i] < op[i] and cl[i] <= p["zone"][1]) if sell else (cl[i] > op[i] and cl[i] >= p["zone"][0])
+                    if rejected and v.params.get("trend_filter") and snaps[i] is not None:
+                        ok, _ = te.h1_trend_confirms("BEARISH" if sell else "BULLISH", snaps[i]["h1"], cl[i])
+                        if not ok:
+                            rejected = False        # confirmation candle closed against the H1 trend – keep waiting
                     if rejected:
                         entry = cl[i]
                         risk = (p["stop"] - entry) if sell else (entry - p["stop"])
