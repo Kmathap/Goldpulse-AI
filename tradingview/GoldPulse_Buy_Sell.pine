@@ -1,0 +1,206 @@
+// GoldPulse AI – BUY / SELL indicator for TradingView (Pine Script v5)
+// Approximation of GoldPulse strategy A ("confirmation entry"):
+//   1. Trend engine: D1 + H4 + H1 scores from EMAs, swing structure, DMI, MACD, RSI
+//      (same weights as backend/analysis/trend_engine.py).
+//   2. Setup only when the combined direction is clear, confidence >= 60 and H1 ADX >= 18.
+//   3. Pullback zone at the H1 EMA 20; entry only after an H1 candle CLOSES in the trade
+//      direction inside/near the zone. Stop beyond the zone (min 1 ATR, max 2.5 ATR), target 2R.
+// Differences from the GoldPulse app: support/resistance zones and the reward-to-risk check
+// against the nearest level are simplified, and TradingView's gold price (e.g. OANDA) differs
+// a few dollars from GoldPulse's feed. Signals will be close to the app's, not identical.
+//
+// Use on an H1 (1 hour) XAUUSD chart. Signals appear only on CLOSED candles (no repainting).
+// Educational tool – not financial advice. Test on demo before risking money.
+//@version=5
+indicator("GoldPulse BUY / SELL (strategy A)", shorttitle="GoldPulse B/S", overlay=true, max_labels_count=300, max_lines_count=300)
+
+minConf   = input.int(60, "Min confidence (0-95)", minval=0, maxval=95)
+minAdx    = input.float(18.0, "Min H1 ADX")
+stopBuf   = input.float(0.5, "Stop buffer (× ATR)", step=0.1)
+minStop   = input.float(1.0, "Min stop distance (× ATR)", step=0.1)
+maxRisk   = input.float(2.5, "Max stop distance (× ATR)", step=0.1)
+targetR   = input.float(2.0, "Target (R)", step=0.1)
+validBars = input.int(12, "Setup valid for (H1 candles)")
+maxHold   = input.int(72, "Close trade after (H1 candles)")
+showSetup = input.bool(true, "Show 'setup' dots")
+showLines = input.bool(true, "Show stop / target lines")
+showPanel = input.bool(true, "Show status panel")
+
+// ---------------------------------------------------------------- per-timeframe score
+// Returns the score and ADX of the LAST CLOSED candle of the timeframe it is evaluated on.
+tfScore() =>
+    e20  = ta.ema(close, 20)
+    e50  = ta.ema(close, 50)
+    e200 = ta.ema(close, 200)
+    emaC = ((close > e20 ? 1 : -1) + (close > e50 ? 1 : -1) + (close > e200 ? 1 : -1) + (e20 > e50 ? 1 : -1)) / 4.0
+    ph = ta.pivothigh(high, 3, 3)
+    pl = ta.pivotlow(low, 3, 3)
+    var float lastH = na
+    var float prevH = na
+    var float lastL = na
+    var float prevL = na
+    if not na(ph)
+        prevH := lastH
+        lastH := ph
+    if not na(pl)
+        prevL := lastL
+        lastL := pl
+    stC = na(prevH) or na(prevL) ? 0 : (lastH > prevH and lastL > prevL) ? 1 : (lastH < prevH and lastL < prevL) ? -1 : 0
+    [diP, diM, adx] = ta.dmi(14, 14)
+    [macdL, sigL, hist] = ta.macd(close, 12, 26, 9)
+    macdC = 0.5 * math.sign(hist) + 0.5 * math.sign(macdL)
+    r = ta.rsi(close, 14)
+    rsiC = r > 55 ? 1 : r < 45 ? -1 : 0
+    diC = math.sign(diP - diM)
+    score = 100 * (0.30 * emaC + 0.25 * stC + 0.20 * diC + 0.15 * macdC + 0.10 * rsiC)
+    [score, adx]
+
+htf() =>
+    [s, a] = tfScore()
+    [s[1], a[1]]       // previous (closed) higher-timeframe candle -> no look-ahead
+
+[d1S, d1A] = request.security(syminfo.tickerid, "D", htf(), lookahead=barmerge.lookahead_on)
+[h4S, h4A] = request.security(syminfo.tickerid, "240", htf(), lookahead=barmerge.lookahead_on)
+[h1S, h1A] = tfScore()                       // chart timeframe = H1
+
+lbl(s) => s >= 40 ? 1 : s <= -40 ? -1 : 0
+wD = 0.20
+wH4 = 0.25
+wH1 = 0.25
+wSum = wD + wH4 + wH1
+combo = (wD * nz(d1S) + wH4 * nz(h4S) + wH1 * h1S) / wSum
+dir = 0
+if combo >= 30 and lbl(h1S) != -1 and lbl(h4S) != -1
+    dir := 1
+else if combo <= -30 and lbl(h1S) != 1 and lbl(h4S) != 1
+    dir := -1
+d = dir != 0 ? dir : (combo > 0 ? 1 : -1)
+agree = ((lbl(nz(d1S)) == d ? wD : 0) + (lbl(nz(h4S)) == d ? wH4 : 0) + (lbl(h1S) == d ? wH1 : 0)) / wSum
+conf = dir == 0 ? 0 : math.min(95, math.round(0.5 * math.abs(combo) + 50 * agree))
+
+// ---------------------------------------------------------------- H1 levels
+atr  = ta.atr(14)
+ema20 = ta.ema(close, 20)
+swingH = ta.highest(high, 10)
+swingL = ta.lowest(low, 10)
+
+// ---------------------------------------------------------------- trade state machine (closed candles only)
+var int   state  = 0        // 0 = waiting, 1 = setup pending, 2 = trade open
+var int   side   = 0
+var float zLo    = na
+var float zHi    = na
+var float stopP  = na
+var float entryP = na
+var float tgtP   = na
+var float riskMax = na
+var bool  touched = false
+var int   sigBar = 0
+var int   fillBar = 0
+var line  slLine = na
+var line  tpLine = na
+
+buySig  = false
+sellSig = false
+winSig  = false
+lossSig = false
+
+if barstate.isconfirmed
+    // 1) manage the open trade
+    if state == 2
+        hitSL = side == 1 ? low <= stopP : high >= stopP
+        hitTP = side == 1 ? high >= tgtP : low <= tgtP
+        if hitSL
+            lossSig := true
+            state := 0
+        else if hitTP
+            winSig := true
+            state := 0
+        else if bar_index - fillBar >= maxHold
+            state := 0
+            label.new(bar_index, side == 1 ? high : low, "time exit", style=label.style_none, textcolor=color.gray, size=size.small)
+        if state == 0 and showLines
+            line.set_extend(slLine, extend.none)
+            line.set_extend(tpLine, extend.none)
+            line.set_x2(slLine, bar_index)
+            line.set_x2(tpLine, bar_index)
+    // 2) pending setup: wait for the zone, then a confirmation close
+    else if state == 1
+        brokeStop = side == 1 ? low <= stopP : high >= stopP
+        if brokeStop
+            state := 0
+        else
+            if not touched
+                touched := side == 1 ? low <= zHi : high >= zLo
+            if touched
+                confirmed = side == 1 ? (close > open and close >= zLo) : (close < open and close <= zHi)
+                if confirmed
+                    risk = side == 1 ? close - stopP : stopP - close
+                    if risk > 0 and risk <= riskMax
+                        entryP := close
+                        tgtP := side == 1 ? close + targetR * risk : close - targetR * risk
+                        fillBar := bar_index
+                        state := 2
+                        buySig := side == 1
+                        sellSig := side == -1
+                        if showLines
+                            slLine := line.new(bar_index, stopP, bar_index + 1, stopP, color=color.new(color.red, 20), style=line.style_dashed, extend=extend.right)
+                            tpLine := line.new(bar_index, tgtP, bar_index + 1, tgtP, color=color.new(color.green, 20), style=line.style_dashed, extend=extend.right)
+                    else
+                        state := 0
+            if state == 1 and bar_index - sigBar >= validBars
+                state := 0
+    // 3) new setup at this close
+    if state == 0 and not buySig and not sellSig and not winSig and not lossSig and dir != 0 and conf >= minConf and h1A >= minAdx and not na(atr)
+        side := dir
+        ref = side == 1 ? ema20 - 0.5 * atr : ema20 + 0.5 * atr
+        lo = side == 1 ? math.min(close, math.min(ema20, ref)) : math.max(close, math.min(ema20, ref))
+        hi = side == 1 ? math.min(close, math.max(ema20, ref)) : math.max(close, math.max(ema20, ref))
+        if hi - lo < 0.2 * atr
+            mid = (hi + lo) / 2
+            lo := mid - 0.15 * atr
+            hi := mid + 0.15 * atr
+        entry = (lo + hi) / 2
+        anchor = side == 1 ? lo : hi
+        if side == 1 and swingL < lo and swingL >= lo - 1.5 * atr
+            anchor := swingL
+        if side == -1 and swingH > hi and swingH <= hi + 1.5 * atr
+            anchor := swingH
+        stp = side == 1 ? math.min(anchor - stopBuf * atr, entry - minStop * atr) : math.max(anchor + stopBuf * atr, entry + minStop * atr)
+        if math.abs(stp - entry) <= maxRisk * atr
+            zLo := lo
+            zHi := hi
+            stopP := stp
+            riskMax := maxRisk * atr
+            touched := false
+            sigBar := bar_index
+            state := 1
+            if showSetup
+                label.new(bar_index, side == 1 ? low : high, "", style=side == 1 ? label.style_circle : label.style_circle, color=color.new(#d9b25b, 0), size=size.tiny, yloc=side == 1 ? yloc.belowbar : yloc.abovebar)
+
+// ---------------------------------------------------------------- drawings
+plotshape(buySig,  "BUY",  shape.labelup,   location.belowbar, color.new(#2fbf7a, 0), text="BUY",  textcolor=color.white, size=size.small)
+plotshape(sellSig, "SELL", shape.labeldown, location.abovebar, color.new(#ef5b5b, 0), text="SELL", textcolor=color.white, size=size.small)
+plotshape(winSig,  "Target hit", shape.circle, location.abovebar, color.new(#2fbf7a, 0), text="✓", textcolor=#2fbf7a, size=size.tiny)
+plotshape(lossSig, "Stop hit",   shape.xcross, location.belowbar, color.new(#ef5b5b, 0), text="✗", textcolor=#ef5b5b, size=size.tiny)
+plot(ema20, "H1 EMA 20", color=color.new(#d9b25b, 30), linewidth=1)
+
+alertcondition(buySig,  "GoldPulse BUY",  "GoldPulse BUY on {{ticker}} at {{close}} – check stop/target on chart")
+alertcondition(sellSig, "GoldPulse SELL", "GoldPulse SELL on {{ticker}} at {{close}} – check stop/target on chart")
+alertcondition(winSig or lossSig, "GoldPulse trade closed", "GoldPulse trade closed on {{ticker}} at {{close}}")
+
+// ---------------------------------------------------------------- status panel
+var table panel = table.new(position.top_right, 2, 5, bgcolor=color.new(#0b0b0c, 10), border_color=color.new(#d4a94c, 60), border_width=1)
+if showPanel and barstate.islast
+    dirTxt = dir == 1 ? "BULLISH" : dir == -1 ? "BEARISH" : "NEUTRAL"
+    dirCol = dir == 1 ? #2fbf7a : dir == -1 ? #ef5b5b : color.gray
+    stTxt = state == 2 ? (side == 1 ? "BUY open" : "SELL open") : state == 1 ? (side == 1 ? "BUY setup – wait" : "SELL setup – wait") : "No setup – wait"
+    table.cell(panel, 0, 0, "GoldPulse", text_color=#f3d48a)
+    table.cell(panel, 1, 0, timeframe.period == "60" ? "H1 ✓" : "Use H1 chart!", text_color=timeframe.period == "60" ? color.gray : color.orange)
+    table.cell(panel, 0, 1, "Direction", text_color=color.gray)
+    table.cell(panel, 1, 1, dirTxt, text_color=dirCol)
+    table.cell(panel, 0, 2, "Confidence", text_color=color.gray)
+    table.cell(panel, 1, 2, dir == 0 ? "–" : str.tostring(conf) + "/100", text_color=color.white)
+    table.cell(panel, 0, 3, "H1 ADX", text_color=color.gray)
+    table.cell(panel, 1, 3, str.tostring(h1A, "#.0"), text_color=color.white)
+    table.cell(panel, 0, 4, "Status", text_color=color.gray)
+    table.cell(panel, 1, 4, stTxt + (state >= 1 ? "  SL " + str.tostring(stopP, "#.00") : "") + (state == 2 ? "  TP " + str.tostring(tgtP, "#.00") : ""), text_color=#f3d48a)

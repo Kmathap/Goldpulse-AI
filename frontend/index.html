@@ -515,6 +515,7 @@ body::after{content:"";position:fixed;inset:auto 0 0 0;height:40vh;z-index:-1;po
         <span><i style="background:var(--ink);height:0;border-top:1px dashed var(--ink)"></i>Live spot</span>
         <span><i style="background:#2fbf7a;height:0;border-top:1px dotted #2fbf7a"></i>Support</span>
         <span><i style="background:#ef5b5b;height:0;border-top:1px dotted #ef5b5b"></i>Resistance</span>
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="sigToggle" checked style="accent-color:#2fbf7a"><b class="up">▲ BUY</b> / <b class="down">▼ SELL</b> arrows</label>
         <span id="chartNote"></span>
       </div>
       <div id="chart"></div>
@@ -663,6 +664,8 @@ async function loadChart(fit = false) {
     const d = await getJSON(`/api/candles/${tf}?count=300&ema=true`);
     const rows = d.candles.filter(c => c.open !== null && c.high !== null && c.low !== null && c.close !== null);
     candleSeries.setData(rows.map(c => ({time: c.epoch + IST_OFFSET, open: c.open, high: c.high, low: c.low, close: c.close})));
+    barTimes = rows.map(c => c.epoch + IST_OFFSET);
+    drawSignalMarkers();
     for (const k of ["ema20","ema50","ema200"]) {
       ema[k].setData(d.candles.filter(c => c[k] !== null && c[k] !== undefined).map(c => ({time: c.epoch + IST_OFFSET, value: c[k]})));
     }
@@ -674,6 +677,37 @@ async function loadChart(fit = false) {
     candleSeries.setData([]); for (const k in ema) ema[k].setData([]);
     el.insertAdjacentHTML("beforeend", `<div class="overlay">DATA UNAVAILABLE<br><span style="font-weight:400;color:var(--muted)">${e.message}</span></div>`);
   }
+}
+
+// ---------------------------------------------------------------- BUY / SELL arrows on the GoldPulse chart
+// Arrows come from the decision log (strategy A's real decisions), so the chart shows exactly
+// what the journal recorded – no repainting. A decision is made when an H1 candle closes;
+// the arrow sits on the chart candle that contains that moment.
+let barTimes = [];
+document.addEventListener("change", ev => { if (ev.target && ev.target.id === "sigToggle") drawSignalMarkers(); });
+function barAt(t) {                                    // last bar that starts at or before t
+  let lo = 0, hi = barTimes.length - 1, ans = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (barTimes[m] <= t) { ans = m; lo = m + 1; } else hi = m - 1; }
+  return ans < 0 ? null : barTimes[ans];
+}
+function drawSignalMarkers() {
+  if (!candleSeries || !barTimes.length) return;
+  const on = $("sigToggle") ? $("sigToggle").checked : true;
+  const rows = (on && brain.journal && brain.journal.decisions) ? brain.journal.decisions.rows : [];
+  const first = barTimes[0], marks = [];
+  for (const d of rows) {
+    if (!["ENTER", "EXIT", "SETUP"].includes(d.kind)) continue;
+    const t = barAt(Math.floor(Date.parse(d.time_utc) / 1000) - 1 + IST_OFFSET);
+    if (t === null || t < first) continue;
+    const buy = d.side === "BUY";
+    if (d.kind === "ENTER") marks.push({time: t, position: buy ? "belowBar" : "aboveBar", color: buy ? "#2fbf7a" : "#ef5b5b",
+                                        shape: buy ? "arrowUp" : "arrowDown", text: buy ? "BUY" : "SELL", size: 2});
+    else if (d.kind === "EXIT") marks.push({time: t, position: buy ? "aboveBar" : "belowBar", color: d.r > 0 ? "#2fbf7a" : "#ef5b5b",
+                                        shape: "circle", text: (d.r > 0 ? "✓ " : "✗ ") + (d.r > 0 ? "+" : "") + Number(d.r).toFixed(1) + "R"});
+    else marks.push({time: t, position: buy ? "belowBar" : "aboveBar", color: "#d9b25b", shape: "circle", text: "setup", size: 0.6});
+  }
+  marks.sort((a, b) => a.time - b.time);
+  candleSeries.setMarkers(marks);
 }
 
 // ---------------------------------------------------------------- live chart (TradingView widget, real-time)
@@ -1152,7 +1186,7 @@ function journalLine(c) {
 async function loadJournal() {
   try {
     const j = await getJSON("/api/journal");
-    brain.journal = j; renderBrain();
+    brain.journal = j; renderBrain(); drawSignalMarkers();
     const c = j.current || {};
     lightJ = c; renderLight();
     $("jMeta").textContent = `${j.strategy} · started ${shortIst(j.started_ist).slice(0, 5)} IST ${j.started_ist.slice(0, 11)} · checked ${shortIst(j.checked_ist)} IST`;
