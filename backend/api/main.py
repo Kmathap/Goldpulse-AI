@@ -138,6 +138,13 @@ def create_app(service: MarketService | None = None, settings: Settings | None =
             return JSONResponse({"status": STATUS_UNAVAILABLE, "status_reason": "Signal journal is not running."}, status_code=503)
         return service.journal.status()
 
+    @app.get("/api/decisions")
+    def decisions(limit: int = Query(120, ge=1, le=2000)):
+        """GoldPulse Brain decision log: every H1 decision of strategy A with its reason."""
+        if service.journal is None:
+            return JSONResponse({"status": STATUS_UNAVAILABLE, "status_reason": "Signal journal is not running."}, status_code=503)
+        return service.journal.decisions(limit)
+
     @app.get("/api/news")
     def news():
         try:
@@ -183,7 +190,7 @@ def create_app(service: MarketService | None = None, settings: Settings | None =
             "app": "GoldPulse AI",
             "phase": 3,
             "docs": "/docs",
-            "endpoints": ["/api/health", "/api/price", "/api/candles/{tf}", "/api/technicals", "/api/technicals/{tf}", "/api/sessions", "/api/analysis", "/api/news", "/api/calendar", "/api/related", "/api/journal"],
+            "endpoints": ["/api/health", "/api/price", "/api/candles/{tf}", "/api/technicals", "/api/technicals/{tf}", "/api/sessions", "/api/analysis", "/api/news", "/api/calendar", "/api/related", "/api/journal", "/api/decisions"],
             "timeframes": list(TIMEFRAMES),
         }
 
