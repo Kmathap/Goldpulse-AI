@@ -15,16 +15,19 @@
 //| Needs GoldPulse_Buy_Sell.ex5 in MQL5\Indicators.                 |
 //+------------------------------------------------------------------+
 #property copyright "GoldPulse AI"
-#property version   "1.00"
+#property version   "1.10"
 #property description "Trades GoldPulse strategy D signals (from the GoldPulse_Buy_Sell indicator). Demo-only by default. Use on XAUUSD."
 #property tester_indicator "GoldPulse_Buy_Sell.ex5"
 #include <Trade/Trade.mqh>
 
+input group "Timeframe"
+input ENUM_TIMEFRAMES InpTF       = PERIOD_M5; // Signal timeframe (M5 = trend from M15 + H1; H1 = H4 + D1)
+input int    InpHistory           = 800;      // Candles the indicator replays (more = slower in the tester)
 input group "Risk"
 input double InpRiskPct           = 1.0;      // Risk per trade (% of balance)
 input double InpMaxSpreadPts      = 60;       // Skip if spread is wider (points)
 input double InpDailyLossPct      = 3.0;      // No new trades today after this % loss
-input int    InpMaxHoldBars       = 72;       // Close after this many H1 candles (same as indicator)
+input int    InpMaxHoldBars       = 72;       // Close after this many signal candles (same as indicator)
 input bool   InpAllowBiggerMinLot = false;    // Allow 0.01 lot even if it risks more than Risk %
 input group "Alerts"
 input bool   InpPush              = false;    // Push notification to the MT5 phone app on each trade
@@ -43,7 +46,8 @@ bool RealBlocked() { return !IsTesting() && AccountInfoInteger(ACCOUNT_TRADE_MOD
 //+------------------------------------------------------------------+
 int OnInit()
   {
-   hSig = iCustom(_Symbol, PERIOD_H1, "GoldPulse_Buy_Sell");
+   // indicator inputs in order: MinConf, MinAdx, StopBuf, MinStop, MaxRisk, TargetR, ValidBars, MaxHold, History
+   hSig = iCustom(_Symbol, InpTF, "GoldPulse_Buy_Sell", 60, 18.0, 0.5, 1.0, 2.5, 2.0, 12, InpMaxHoldBars, InpHistory);
    if(hSig == INVALID_HANDLE)
      {
       Print("GoldPulse_Buy_Sell indicator not found - install it in MQL5\\Indicators and compile it first.");
@@ -88,7 +92,7 @@ bool MyPosition(ulong &ticket)
 void ShowStatus()
   {
    if(IsTesting()) return;
-   Comment(StringFormat("GoldPulse Strategy D bot  (%s)\nAccount: %s   Risk %.1f%% per trade   Today P/L %.2f\nStatus: %s\nSignals = GoldPulse_Buy_Sell indicator (strategy D). Educational - not financial advice.",
+   Comment(StringFormat("GoldPulse Strategy D bot  (%s, " + EnumToString(InpTF) + ")\nAccount: %s   Risk %.1f%% per trade   Today P/L %.2f\nStatus: %s\nSignals = GoldPulse_Buy_Sell indicator (strategy D). Educational - not financial advice.",
                         _Symbol, AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "DEMO" : "REAL",
                         InpRiskPct, ProfitToday(), gStatus));
   }
@@ -124,11 +128,11 @@ void OnTick()
    ulong ticket;
    if(MyPosition(ticket))
      {
-      int held = iBarShift(_Symbol, PERIOD_H1, (datetime)PositionGetInteger(POSITION_TIME), false);
+      int held = iBarShift(_Symbol, InpTF, (datetime)PositionGetInteger(POSITION_TIME), false);
       if(held >= InpMaxHoldBars && trade.PositionClose(ticket)) gStatus = "Closed by time exit.";
      }
 
-   datetime bar0 = iTime(_Symbol, PERIOD_H1, 0);
+   datetime bar0 = iTime(_Symbol, InpTF, 0);
    if(bar0 == lastBarTime) return;
 
    // the indicator recalculates once per new candle; read its decision for the candle that just closed

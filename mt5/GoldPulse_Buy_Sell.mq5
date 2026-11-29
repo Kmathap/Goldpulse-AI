@@ -18,8 +18,8 @@
 //| Use on an XAUUSD H1 chart.                                       |
 //+------------------------------------------------------------------+
 #property copyright "GoldPulse AI"
-#property version   "1.20"
-#property description "GoldPulse strategy A: BUY / SELL arrows, setup dots, results, alerts. Use on XAUUSD H1."
+#property version   "1.30"
+#property description "GoldPulse strategy D: BUY / SELL arrows, setup dots, results, alerts. Any timeframe M1-H4 (designed on H1)."
 #property indicator_chart_window
 #property indicator_buffers 8
 #property indicator_plots   6
@@ -56,9 +56,9 @@ input double InpStopBuf    = 0.5;   // Stop buffer (x ATR)
 input double InpMinStop    = 1.0;   // Min stop distance (x ATR)
 input double InpMaxRisk    = 2.5;   // Max stop distance (x ATR)
 input double InpTargetR    = 2.0;   // Target (R)
-input int    InpValidBars  = 12;    // Setup valid for (H1 candles)
-input int    InpMaxHold    = 72;    // Close trade after (H1 candles)
-input int    InpHistory    = 1500;  // H1 candles to analyse
+input int    InpValidBars  = 12;    // Setup valid for (signal candles)
+input int    InpMaxHold    = 72;    // Close trade after (signal candles)
+input int    InpHistory    = 1500;  // Candles to analyse (chart timeframe)
 input bool   InpTrendFilter = true; // Strategy D: H1 close on trade side of EMA 20 + EMA 20 sloping that way
 input bool   InpShowSetup  = true;  // Show setup dots
 input bool   InpShowLevels = true;  // Show stop / target lines of the current trade
@@ -70,7 +70,25 @@ double BuyBuf[], SellBuf[], SetupBuf[], WinBuf[], LossBuf[], EmaBuf[];
 double StopBuf[], TgtBuf[];      // stop / target of each entry (read by GoldPulse_StrategyD_EA)
 
 // handles: 0 = H1, 1 = H4, 2 = D1
+// Works on any chart timeframe: the signal timeframe is the chart's, and the two higher
+// "trend" timeframes keep roughly the H1 / H4 / D1 relationship of the original strategy.
 ENUM_TIMEFRAMES TFS[3] = {PERIOD_H1, PERIOD_H4, PERIOD_D1};
+
+void SetTimeframes(ENUM_TIMEFRAMES base)
+  {
+   TFS[0] = base;
+   switch(base)
+     {
+      case PERIOD_M1:  TFS[1] = PERIOD_M5;  TFS[2] = PERIOD_M30; break;
+      case PERIOD_M5:  TFS[1] = PERIOD_M15; TFS[2] = PERIOD_H1;  break;
+      case PERIOD_M15: TFS[1] = PERIOD_H1;  TFS[2] = PERIOD_H4;  break;
+      case PERIOD_M30: TFS[1] = PERIOD_H2;  TFS[2] = PERIOD_H12; break;
+      case PERIOD_H4:  TFS[1] = PERIOD_D1;  TFS[2] = PERIOD_W1;  break;
+      default:         TFS[0] = PERIOD_H1;  TFS[1] = PERIOD_H4;  TFS[2] = PERIOD_D1; break;
+     }
+  }
+
+string TfName(ENUM_TIMEFRAMES tf) { string s = EnumToString(tf); StringReplace(s, "PERIOD_", ""); return s; }
 int hE20[3], hE50[3], hE200[3], hAdx[3], hMacd[3], hRsi[3];
 int hAtr = INVALID_HANDLE;
 datetime lastBar = 0;
@@ -101,6 +119,8 @@ int OnInit()
       PlotIndexSetDouble(p, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    IndicatorSetString(INDICATOR_SHORTNAME, "GoldPulse B/S");
 
+   SetTimeframes((ENUM_TIMEFRAMES)_Period);
+   if(TFS[0] != _Period) Print("GoldPulse B/S: unsupported chart timeframe - using H1 / H4 / D1.");
    for(int k = 0; k < 3; k++)
      {
       hE20[k]  = iMA(_Symbol, TFS[k], 20, 0, MODE_EMA, PRICE_CLOSE);
@@ -113,7 +133,7 @@ int OnInit()
          hAdx[k] == INVALID_HANDLE || hMacd[k] == INVALID_HANDLE || hRsi[k] == INVALID_HANDLE)
          return(INIT_FAILED);
      }
-   hAtr = iATR(_Symbol, PERIOD_H1, 14);
+   hAtr = iATR(_Symbol, TFS[0], 14);
    if(hAtr == INVALID_HANDLE)
       return(INIT_FAILED);
    return(INIT_SUCCEEDED);
@@ -381,7 +401,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       ema = (i == start) ? close[i] : ema + k20 * (close[i] - ema);
       EmaBuf[i] = ema; gEma[i] = ema; gAtr[i] = atrA[i - start];
       gSlope[i] = i - start >= 5 ? ema - gEma[i - 5] : 0;
-      datetime closeT = time[i] + PeriodSeconds(PERIOD_H1);
+      datetime closeT = time[i] + PeriodSeconds(TFS[0]);
       int i1 = ClosedIndex(0, closeT), i4 = ClosedIndex(1, closeT), id = ClosedIndex(2, closeT);
       if(i1 < 0) continue;
       double s1 = TD[0].score[i1], a1 = TD[0].adx[i1];
@@ -426,9 +446,9 @@ int OnCalculate(const int rates_total, const int prev_calculated,
       string stTxt = R.state == 2 ? StringFormat("%s OPEN  entry %.2f  SL %.2f  TP %.2f", R.side == 1 ? "BUY" : "SELL", R.entryP, R.stopP, R.tgtP)
                    : R.state == 1 ? StringFormat("%s setup - wait for zone %.2f-%.2f + H1 close  (SL %.2f)", R.side == 1 ? "BUY" : "SELL", R.zLo, R.zHi, R.stopP)
                    : "No setup - wait";
-      Comment(StringFormat("GoldPulse B/S  %s   showing strategy %s\nDirection: %s   Confidence: %s   H1 ADX: %.1f\nStatus: %s\n\nBacktest on this chart (last %d H1 candles, after costs):\n  %s\n  %s\nEducational - not financial advice. Trade demo first.",
-                           Period() == PERIOD_H1 ? "(H1)" : "(switch chart to H1!)", InpTrendFilter ? "D (trend filter)" : "A",
-                           dirTxt, dirNow == 0 ? "-" : StringFormat("%.0f/100", confNow), adxNow, stTxt,
+      Comment(StringFormat("GoldPulse B/S  (%s signals, trend from %s + %s)   showing strategy %s\nDirection: %s   Confidence: %s   %s ADX: %.1f\nStatus: %s\n\nBacktest on this chart (last %d candles, after costs):\n  %s\n  %s\nEducational - not financial advice. Trade demo first.",
+                           TfName(TFS[0]), TfName(TFS[1]), TfName(TFS[2]), InpTrendFilter ? "D (trend filter)" : "A",
+                           dirTxt, dirNow == 0 ? "-" : StringFormat("%.0f/100", confNow), TfName(TFS[0]), adxNow, stTxt,
                            rates_total - 1 - start - 250, StatLine("A (old)        ", rA), StatLine("D (trend filter)", rD)));
      }
 
