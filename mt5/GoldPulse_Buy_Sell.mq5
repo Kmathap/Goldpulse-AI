@@ -18,10 +18,10 @@
 //| Use on an XAUUSD H1 chart.                                       |
 //+------------------------------------------------------------------+
 #property copyright "GoldPulse AI"
-#property version   "1.10"
+#property version   "1.20"
 #property description "GoldPulse strategy A: BUY / SELL arrows, setup dots, results, alerts. Use on XAUUSD H1."
 #property indicator_chart_window
-#property indicator_buffers 6
+#property indicator_buffers 8
 #property indicator_plots   6
 
 #property indicator_label1  "BUY"
@@ -67,6 +67,7 @@ input bool   InpAlerts     = true;  // Pop-up alert on new BUY / SELL
 input bool   InpPush       = false; // Push notification to the MT5 phone app
 
 double BuyBuf[], SellBuf[], SetupBuf[], WinBuf[], LossBuf[], EmaBuf[];
+double StopBuf[], TgtBuf[];      // stop / target of each entry (read by GoldPulse_StrategyD_EA)
 
 // handles: 0 = H1, 1 = H4, 2 = D1
 ENUM_TIMEFRAMES TFS[3] = {PERIOD_H1, PERIOD_H4, PERIOD_D1};
@@ -89,6 +90,8 @@ int OnInit()
    SetIndexBuffer(3, WinBuf,   INDICATOR_DATA);
    SetIndexBuffer(4, LossBuf,  INDICATOR_DATA);
    SetIndexBuffer(5, EmaBuf,   INDICATOR_DATA);
+   SetIndexBuffer(6, StopBuf,  INDICATOR_CALCULATIONS);
+   SetIndexBuffer(7, TgtBuf,   INDICATOR_CALCULATIONS);
    PlotIndexSetInteger(0, PLOT_ARROW, 233);   // up arrow
    PlotIndexSetInteger(1, PLOT_ARROW, 234);   // down arrow
    PlotIndexSetInteger(2, PLOT_ARROW, 159);   // dot
@@ -298,7 +301,7 @@ SimResult Simulate(bool filter, bool draw, int start, int rates_total, const dat
                      entryP = close[i];
                      tgtP = side == 1 ? close[i] + InpTargetR * risk : close[i] - InpTargetR * risk;
                      fillBar = i; state = 2; done = true;
-                     if(draw) { if(side == 1) BuyBuf[i] = low[i] - pad; else SellBuf[i] = high[i] + pad; }
+                     if(draw) { if(side == 1) BuyBuf[i] = low[i] - pad; else SellBuf[i] = high[i] + pad; StopBuf[i] = stopP; TgtBuf[i] = tgtP; }
                      R.lastSignal = side; R.lastSignalBar = i;
                     }
                   else state = 0;
@@ -365,6 +368,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
      {
       BuyBuf[i] = EMPTY_VALUE; SellBuf[i] = EMPTY_VALUE; SetupBuf[i] = EMPTY_VALUE;
       WinBuf[i] = EMPTY_VALUE; LossBuf[i] = EMPTY_VALUE; EmaBuf[i] = EMPTY_VALUE;
+      StopBuf[i] = EMPTY_VALUE; TgtBuf[i] = EMPTY_VALUE;
       gDir[i] = 0; gConf[i] = 0; gAdx[i] = 0; gAtr[i] = 0; gEma[i] = 0; gSlope[i] = 0;
      }
 
