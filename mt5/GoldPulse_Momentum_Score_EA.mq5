@@ -10,12 +10,13 @@
 //|   - closes on the right side of a short EMA                      |
 //| Enters when the score >= threshold. ATR stop, R target, time     |
 //| exit, one trade at a time, daily limits, risk % sizing.          |
+//| v1.10: daily -2% stop, monthly -6% stop, big-news filter.        |
 //|                                                                  |
 //| SAFETY: demo accounts only unless AllowRealAccount is on.        |
 //| Educational - not financial advice.                              |
 //+------------------------------------------------------------------+
 #property copyright "GoldPulse AI"
-#property version   "1.00"
+#property version   "1.10"
 #property description "Momentum confidence-score bot (our own 'AI pattern' version). Demo-only by default."
 #include <Trade/Trade.mqh>
 
@@ -34,7 +35,13 @@ input double InpTpR               = 2.0;       // Target (R)
 input int    InpMaxHoldBars       = 24;        // Close after this many candles
 input int    InpCooldownBars      = 3;         // Wait this many candles after a trade closes
 input int    InpMaxTradesDay      = 3;         // Max new trades per day
-input double InpDailyLossPct      = 3.0;       // No new trades today after this % loss
+input double InpDailyLossPct      = 2.0;       // No new trades today after this % loss
+input double InpMonthlyLossPct    = 6.0;       // No new trades this month after this % loss (0 = off)
+input group "News filter"
+input bool   InpNewsFilter        = true;      // Skip big US news (NFP, FOMC, CPI live; NFP+FOMC in tester)
+input int    InpNewsBeforeMin     = 60;        // Minutes before news: no new trades
+input int    InpNewsAfterMin      = 60;        // Minutes after news: no new trades
+input bool   InpCloseBeforeNews   = true;      // Close an open trade 15 min before big news
 input double InpMaxSpreadPts      = 60;        // Skip if spread is wider (points)
 input group "Safety"
 input bool   InpAllowRealAccount  = false;     // Allow trading on a REAL account (off = demo only)
@@ -62,10 +69,12 @@ void OnDeinit(const int reason) { Comment(""); }
 
 datetime DayStart() { MqlDateTime d; TimeToStruct(TimeCurrent(), d); d.hour = 0; d.min = 0; d.sec = 0; return StructToTime(d); }
 
-void TodayStats(int &n, double &pl)
+datetime MonthStart() { MqlDateTime d; TimeToStruct(TimeCurrent(), d); d.day = 1; d.hour = 0; d.min = 0; d.sec = 0; return StructToTime(d); }
+
+void PeriodStats(datetime from, int &n, double &pl)
   {
    n = 0; pl = 0;
-   if(!HistorySelect(DayStart(), TimeCurrent() + 60)) return;
+   if(!HistorySelect(from, TimeCurrent() + 60)) return;
    for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
      {
       ulong d = HistoryDealGetTicket(i);
@@ -73,6 +82,54 @@ void TodayStats(int &n, double &pl)
       if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN) n++;
       pl += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION);
      }
+  }
+
+//---------------- news filter
+// Server time: IC Markets runs New York close = 00:00, so 08:30 New York = 15:30 server and
+// 14:00 New York = 21:00 server, all year round.
+// 2026 FOMC decision days (Federal Reserve calendar).
+string FOMC_2026[] = {"2026.01.28", "2026.03.18", "2026.04.29", "2026.06.17", "2026.07.29", "2026.09.16", "2026.10.28", "2026.12.09"};
+
+bool NearTime(datetime now, datetime ev, int beforeMin, int afterMin)
+  { return now >= ev - beforeMin * 60 && now <= ev + afterMin * 60; }
+
+// Built-in schedule (works in the Strategy Tester): NFP = first Friday 15:30, FOMC = 21:00.
+bool ScheduledNews(datetime now, int beforeMin, int afterMin, string &what)
+  {
+   // check today and tomorrow (a window can cross midnight)
+   for(int k = 0; k <= 1; k++)
+     {
+      datetime day = now - (now % 86400) + k * 86400;
+      MqlDateTime d; TimeToStruct(day, d);
+      if(d.day_of_week == 5 && d.day <= 7 && NearTime(now, day + 15 * 3600 + 30 * 60, beforeMin, afterMin)) { what = "US jobs report (NFP)"; return true; }
+      string ds = TimeToString(day, TIME_DATE);
+      for(int i = 0; i < ArraySize(FOMC_2026); i++)
+         if(ds == FOMC_2026[i] && NearTime(now, day + 21 * 3600, beforeMin, afterMin)) { what = "Fed rate decision (FOMC)"; return true; }
+     }
+   return false;
+  }
+
+// Live economic calendar: every high-importance USD event (CPI, NFP, FOMC, GDP...).
+bool CalendarNews(datetime now, int beforeMin, int afterMin, string &what)
+  {
+   MqlCalendarValue v[];
+   if(CalendarValueHistory(v, now - afterMin * 60, now + beforeMin * 60, NULL, "USD") <= 0) return false;
+   for(int i = 0; i < ArraySize(v); i++)
+     {
+      MqlCalendarEvent e;
+      if(CalendarEventById(v[i].event_id, e) && e.importance == CALENDAR_IMPORTANCE_HIGH)
+        { what = e.name; return true; }
+     }
+   return false;
+  }
+
+bool NewsNear(int beforeMin, int afterMin, string &what)
+  {
+   if(!InpNewsFilter) return false;
+   datetime now = TimeCurrent();
+   if(ScheduledNews(now, beforeMin, afterMin, what)) return true;
+   if(!IsTesting() && CalendarNews(now, beforeMin, afterMin, what)) return true;
+   return false;
   }
 
 bool MyPosition(ulong &ticket)
@@ -119,6 +176,9 @@ void OnTick()
      {
       int held = iBarShift(_Symbol, InpTF, (datetime)PositionGetInteger(POSITION_TIME), false);
       if(held >= InpMaxHoldBars && trade.PositionClose(ticket)) gStatus = "Closed by time exit.";
+      string nw;
+      if(InpCloseBeforeNews && MyPosition(ticket) && NewsNear(15, 0, nw) && trade.PositionClose(ticket))
+         gStatus = "Closed before news: " + nw;
      }
    datetime b0 = iTime(_Symbol, InpTF, 0);
    if(b0 == lastBar) return;
@@ -154,9 +214,13 @@ void OnTick()
       MqlDateTime t; TimeToStruct(TimeCurrent(), t);
       if(t.hour < InpStartHour || t.hour >= InpEndHour) { gStatus = "Outside trading hours."; Show(score, dir); return; }
      }
-   int n; double pl; TodayStats(n, pl);
+   int n; double pl; PeriodStats(DayStart(), n, pl);
    if(n >= InpMaxTradesDay) { gStatus = "Daily trade limit reached."; Show(score, dir); return; }
-   if(pl <= -AccountInfoDouble(ACCOUNT_BALANCE) * InpDailyLossPct / 100.0) { gStatus = "Daily loss limit hit."; Show(score, dir); return; }
+   if(pl <= -AccountInfoDouble(ACCOUNT_BALANCE) * InpDailyLossPct / 100.0) { gStatus = "Daily loss limit hit - resting until tomorrow."; Show(score, dir); return; }
+   int mn; double mpl; PeriodStats(MonthStart(), mn, mpl);
+   if(InpMonthlyLossPct > 0 && mpl <= -AccountInfoDouble(ACCOUNT_BALANCE) * InpMonthlyLossPct / 100.0) { gStatus = "Monthly loss limit hit - resting until next month."; Show(score, dir); return; }
+   string nw;
+   if(NewsNear(InpNewsBeforeMin, InpNewsAfterMin, nw)) { gStatus = "Big news near (" + nw + ") - no new trades."; Show(score, dir); return; }
    if(dir == 0 || score < InpMinScore) { gStatus = StringFormat("Score %d below %d - no trade.", score, InpMinScore); Show(score, dir); return; }
 
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
