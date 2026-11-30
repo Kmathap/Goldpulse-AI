@@ -22,7 +22,7 @@
 //| only at the start of an H1 candle, 24h rest after a stop-out.    |
 //+------------------------------------------------------------------+
 #property copyright "GoldPulse AI"
-#property version   "2.00"
+#property version   "2.01"
 #property description "Grid / averaging bot for XAUUSD, built to test the 'Telegram robot' idea. Demo-only by default."
 #include <Trade/Trade.mqh>
 
@@ -55,6 +55,7 @@ bool IsTesting() { return (bool)MQLInfoInteger(MQL_TESTER) || (bool)MQLInfoInteg
 int OnInit()
   {
    startBalance = AccountInfoDouble(ACCOUNT_BALANCE);
+   basketStep = 0; basketTp = 0;   // re-read sizes after a settings change (globals survive re-init)
    hEma = iMA(_Symbol, PERIOD_H1, InpEmaPeriod, 0, MODE_EMA, PRICE_CLOSE);
    hAtr = iATR(_Symbol, PERIOD_H1, 14);
    if(hEma == INVALID_HANDLE || hAtr == INVALID_HANDLE) return(INIT_FAILED);
