@@ -11,12 +11,13 @@
 //| Enters when the score >= threshold. ATR stop, R target, time     |
 //| exit, one trade at a time, daily limits, risk % sizing.          |
 //| v1.10: daily -2% stop, monthly -6% stop, big-news filter.        |
+//| v1.20: breakeven stop, partial take profit, trailing stop.       |
 //|                                                                  |
 //| SAFETY: demo accounts only unless AllowRealAccount is on.        |
 //| Educational - not financial advice.                              |
 //+------------------------------------------------------------------+
 #property copyright "GoldPulse AI"
-#property version   "1.10"
+#property version   "1.20"
 #property description "Momentum confidence-score bot (our own 'AI pattern' version). Demo-only by default."
 #include <Trade/Trade.mqh>
 
@@ -37,6 +38,13 @@ input int    InpCooldownBars      = 3;         // Wait this many candles after a
 input int    InpMaxTradesDay      = 3;         // Max new trades per day
 input double InpDailyLossPct      = 2.0;       // No new trades today after this % loss
 input double InpMonthlyLossPct    = 6.0;       // No new trades this month after this % loss (0 = off)
+input group "Trade management"
+input double InpPartialR          = 1.0;       // Close part of the trade at this profit (in R, 0 = off)
+input double InpPartialPct        = 50.0;      // % of the trade to close at the partial target
+input double InpBreakevenR        = 1.0;       // Move stop to entry at this profit (in R, 0 = off)
+input double InpBeLockR           = 0.1;       // ...plus this much profit locked (in R, covers costs)
+input double InpTrailStartR       = 1.5;       // Start trailing the stop at this profit (in R, 0 = off)
+input double InpTrailAtr          = 1.0;       // Trailing distance (x ATR)
 input group "News filter"
 input bool   InpNewsFilter        = true;      // Skip big US news (NFP, FOMC, CPI live; NFP+FOMC in tester)
 input int    InpNewsBeforeMin     = 60;        // Minutes before news: no new trades
@@ -169,11 +177,72 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
       lastClose = (datetime)HistoryDealGetInteger(trans.deal, DEAL_TIME);
   }
 
+
+//---------------- trade management: partial close, breakeven, trailing
+bool PartialDone(long posId, double volNow)
+  {
+   if(!HistorySelectByPosition(posId)) return false;
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN)
+         return volNow < HistoryDealGetDouble(d, DEAL_VOLUME) - 1e-8;
+     }
+   return false;
+  }
+
+void ManageTrade(ulong ticket)
+  {
+   if(!PositionSelectByTicket(ticket)) return;
+   int    dir  = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
+   double open = PositionGetDouble(POSITION_PRICE_OPEN), sl = PositionGetDouble(POSITION_SL), tp = PositionGetDouble(POSITION_TP);
+   double vol  = PositionGetDouble(POSITION_VOLUME);
+   long   pid  = PositionGetInteger(POSITION_IDENTIFIER);
+   if(tp <= 0 || InpTpR <= 0) return;
+   double R = MathAbs(tp - open) / InpTpR;               // original risk distance (TP is never moved)
+   if(R <= 0) return;
+   double px = dir == 1 ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double profitR = (px - open) * dir / R;
+   int dg = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double minDist = (SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) + 5) * _Point;
+
+   // 1) partial take profit (once)
+   if(InpPartialR > 0 && profitR >= InpPartialR && !PartialDone(pid, vol))
+     {
+      double st = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP), mn = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+      double part = MathFloor(vol * InpPartialPct / 100.0 / st) * st;
+      if(part >= mn && vol - part >= mn - 1e-8 && trade.PositionClosePartial(ticket, part))
+        { gStatus = StringFormat("Took partial profit: closed %.2f lot at +%.1fR", part, profitR); return; }
+     }
+   // 2) breakeven (+ small lock)
+   double newSl = sl;
+   if(InpBreakevenR > 0 && profitR >= InpBreakevenR)
+     {
+      double be = open + dir * InpBeLockR * R;
+      if(sl == 0 || (be - sl) * dir > _Point) newSl = be;
+     }
+   // 3) trailing stop
+   if(InpTrailStartR > 0 && profitR >= InpTrailStartR)
+     {
+      double atr[1];
+      if(CopyBuffer(hAtr, 0, 1, 1, atr) == 1)
+        {
+         double tr = px - dir * InpTrailAtr * atr[0];
+         if((tr - newSl) * dir > _Point) newSl = tr;
+        }
+     }
+   newSl = NormalizeDouble(newSl, dg);
+   if(newSl != sl && (px - newSl) * dir > minDist && trade.PositionModify(ticket, newSl, tp))
+      gStatus = StringFormat("Stop moved to %.2f (trade at +%.1fR)", newSl, profitR);
+  }
+
 void OnTick()
   {
    ulong ticket;
    if(MyPosition(ticket))
      {
+      ManageTrade(ticket);
+      if(!MyPosition(ticket)) return;
       int held = iBarShift(_Symbol, InpTF, (datetime)PositionGetInteger(POSITION_TIME), false);
       if(held >= InpMaxHoldBars && trade.PositionClose(ticket)) gStatus = "Closed by time exit.";
       string nw;
