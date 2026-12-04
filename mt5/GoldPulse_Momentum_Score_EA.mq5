@@ -14,12 +14,14 @@
 //| v1.20: breakeven stop, partial take profit, trailing stop.       |
 //| v1.30: optional "overextended" filter - skip late entries far    |
 //|        from the 20-EMA (in ATR). Off by default (0).             |
+//| v1.40: Friday rule - no new trades late Friday, take profit       |
+//|        early Friday night, close everything before the weekend.  |
 //|                                                                  |
 //| SAFETY: demo accounts only unless AllowRealAccount is on.        |
 //| Educational - not financial advice.                              |
 //+------------------------------------------------------------------+
 #property copyright "GoldPulse AI"
-#property version   "1.30"
+#property version   "1.40"
 #property description "Momentum confidence-score bot (our own 'AI pattern' version). Demo-only by default."
 #include <Trade/Trade.mqh>
 
@@ -48,6 +50,11 @@ input double InpBreakevenR        = 1.0;       // Move stop to entry at this pro
 input double InpBeLockR           = 0.1;       // ...plus this much profit locked (in R, covers costs)
 input double InpTrailStartR       = 1.5;       // Start trailing the stop at this profit (in R, 0 = off)
 input double InpTrailAtr          = 1.0;       // Trailing distance (x ATR)
+input group "Friday / weekend (server time; IST = server + 3:30)"
+input bool   InpFridayRule        = true;      // Use the Friday rule
+input int    InpFriNoNewHour      = 20;        // Friday: no new trades from this hour (20 = 11:30 pm IST)
+input int    InpFriProfitHour     = 21;        // Friday: close a trade that is in profit from this hour (21 = 12:30 am IST)
+input int    InpFriCloseHour      = 23;        // Friday: close any open trade at this hour (23 = 2:30 am IST)
 input group "News filter"
 input bool   InpNewsFilter        = true;      // Skip big US news (NFP, FOMC, CPI live; NFP+FOMC in tester)
 input int    InpNewsBeforeMin     = 60;        // Minutes before news: no new trades
@@ -243,6 +250,16 @@ void ManageTrade(ulong ticket)
 void OnTick()
   {
    ulong ticket;
+   if(InpFridayRule && MyPosition(ticket))
+     {
+      MqlDateTime ft; TimeToStruct(TimeCurrent(), ft);
+      if(ft.day_of_week == 5 && PositionSelectByTicket(ticket))
+        {
+         double pp = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+         if(ft.hour >= InpFriCloseHour && trade.PositionClose(ticket)) { gStatus = StringFormat("Closed before the weekend (%.2f).", pp); return; }
+         if(ft.hour >= InpFriProfitHour && pp > 0 && trade.PositionClose(ticket)) { gStatus = StringFormat("Friday: locked profit %.2f before the weekend.", pp); return; }
+        }
+     }
    if(MyPosition(ticket))
      {
       ManageTrade(ticket);
@@ -294,6 +311,11 @@ void OnTick()
    if(InpMonthlyLossPct > 0 && mpl <= -AccountInfoDouble(ACCOUNT_BALANCE) * InpMonthlyLossPct / 100.0) { gStatus = "Monthly loss limit hit - resting until next month."; Show(score, dir); return; }
    string nw;
    if(NewsNear(InpNewsBeforeMin, InpNewsAfterMin, nw)) { gStatus = "Big news near (" + nw + ") - no new trades."; Show(score, dir); return; }
+   if(InpFridayRule)
+     {
+      MqlDateTime ft2; TimeToStruct(TimeCurrent(), ft2);
+      if(ft2.day_of_week == 5 && ft2.hour >= InpFriNoNewHour) { gStatus = "Friday night - no new trades before the weekend."; Show(score, dir); return; }
+     }
    if(InpMaxExtAtr > 0)
      {
       double e20[1];
