@@ -12,12 +12,14 @@
 //| exit, one trade at a time, daily limits, risk % sizing.          |
 //| v1.10: daily -2% stop, monthly -6% stop, big-news filter.        |
 //| v1.20: breakeven stop, partial take profit, trailing stop.       |
+//| v1.30: optional "overextended" filter - skip late entries far    |
+//|        from the 20-EMA (in ATR). Off by default (0).             |
 //|                                                                  |
 //| SAFETY: demo accounts only unless AllowRealAccount is on.        |
 //| Educational - not financial advice.                              |
 //+------------------------------------------------------------------+
 #property copyright "GoldPulse AI"
-#property version   "1.20"
+#property version   "1.30"
 #property description "Momentum confidence-score bot (our own 'AI pattern' version). Demo-only by default."
 #include <Trade/Trade.mqh>
 
@@ -26,6 +28,7 @@ input ENUM_TIMEFRAMES InpTFIn     = PERIOD_CURRENT; // Timeframe (current = char
 input int    InpLookback          = 10;        // Candles scored
 input int    InpEmaPeriod         = 10;        // Short EMA for the score
 input int    InpMinScore          = 70;        // Enter when confidence score >= this (0-100)
+input double InpMaxExtAtr         = 0.0;       // Skip if price is more than this x ATR from the 20-EMA (0 = off)
 input bool   InpUseHours          = false;     // Trade only between these hours
 input int    InpStartHour         = 10;        // Start hour (server time)
 input int    InpEndHour           = 20;        // End hour (server time)
@@ -57,7 +60,7 @@ input long   InpMagic             = 26112804;  // Magic number
 
 CTrade trade;
 ENUM_TIMEFRAMES InpTF = PERIOD_H1;
-int hEma, hAtr;
+int hEma, hAtr, hEma20;
 datetime lastBar = 0, lastClose = 0;
 string gStatus = "starting";
 
@@ -68,6 +71,7 @@ int OnInit()
    InpTF = InpTFIn == PERIOD_CURRENT ? (ENUM_TIMEFRAMES)_Period : InpTFIn;
    hEma = iMA(_Symbol, InpTF, InpEmaPeriod, 0, MODE_EMA, PRICE_CLOSE);
    hAtr = iATR(_Symbol, InpTF, 14);
+   hEma20 = iMA(_Symbol, InpTF, 20, 0, MODE_EMA, PRICE_CLOSE);
    if(hEma == INVALID_HANDLE || hAtr == INVALID_HANDLE) return(INIT_FAILED);
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(30);
@@ -290,6 +294,15 @@ void OnTick()
    if(InpMonthlyLossPct > 0 && mpl <= -AccountInfoDouble(ACCOUNT_BALANCE) * InpMonthlyLossPct / 100.0) { gStatus = "Monthly loss limit hit - resting until next month."; Show(score, dir); return; }
    string nw;
    if(NewsNear(InpNewsBeforeMin, InpNewsAfterMin, nw)) { gStatus = "Big news near (" + nw + ") - no new trades."; Show(score, dir); return; }
+   if(InpMaxExtAtr > 0)
+     {
+      double e20[1];
+      if(CopyBuffer(hEma20, 0, 1, 1, e20) == 1 && atr[0] > 0)
+        {
+         double ext = (iClose(_Symbol, InpTF, 1) - e20[0]) * dir / atr[0];
+         if(ext > InpMaxExtAtr) { gStatus = StringFormat("Score %d but price %.1f ATR from EMA20 - too late, no trade.", score, ext); Show(score, dir); return; }
+        }
+     }
    if(dir == 0 || score < InpMinScore) { gStatus = StringFormat("Score %d below %d - no trade.", score, InpMinScore); Show(score, dir); return; }
 
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
